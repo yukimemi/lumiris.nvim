@@ -247,6 +247,79 @@ T["palette filters"]["rollback keeps a reference to an unset Normal background"]
   eq(vim.api.nvim_get_hl(0, { name = "LumirisTransparentAlias" }).bg, 0x223344)
 end
 
+T["palette filters"]["a rejected trial restores default links independently of active links"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd("highlight! default link LumirisDefaultLink Comment")
+  vim.cmd("highlight! default link LumirisHiddenLink Comment")
+  vim.cmd("highlight! link LumirisHiddenLink Special")
+  vim.cmd("highlight! link LumirisOrdinaryLink Comment")
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "shine",
+    callback = function()
+      for _, group in ipairs({ "LumirisDefaultLink", "LumirisHiddenLink", "LumirisOrdinaryLink", "LumirisNewLink" }) do
+        vim.cmd("highlight! default link " .. group .. " String")
+      end
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  local function link(group)
+    return vim.api.nvim_get_hl(0, { name = group, create = false }).link
+  end
+  eq(link("LumirisDefaultLink"), "Comment")
+  eq(link("LumirisHiddenLink"), "Special")
+  eq(link("LumirisOrdinaryLink"), "Comment")
+  for _, group in ipairs({ "LumirisDefaultLink", "LumirisHiddenLink", "LumirisOrdinaryLink", "LumirisNewLink" }) do
+    vim.cmd.highlight("clear " .. group)
+  end
+  eq(link("LumirisDefaultLink"), "Comment")
+  eq(link("LumirisHiddenLink"), "Comment")
+  eq(link("LumirisOrdinaryLink"), nil)
+  eq(link("LumirisNewLink"), nil)
+end
+
+for _, case in ipairs({ "unlocked", "missing", "locked" }) do
+  T["palette filters"]["exhaustion rolls back a trial's terminal lock; baseline: " .. case] = function()
+    vim.o.background = "light"
+    vim.cmd.colorscheme("default")
+    local prior = vim.g.terminal_color_0
+    local baseline = case ~= "missing" and "#222222" or nil
+    vim.g.terminal_color_0 = baseline
+    if case == "locked" then
+      vim.cmd("lockvar g:terminal_color_0")
+    end
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = palette_hooks,
+      pattern = "shine",
+      callback = function()
+        if case == "locked" then
+          vim.cmd("unlockvar g:terminal_color_0")
+        end
+        vim.g.terminal_color_0 = "#eeeeee"
+        if case ~= "locked" then
+          vim.cmd("lockvar g:terminal_color_0")
+        end
+      end,
+    })
+    require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+    local ok, result = pcall(require("lumiris").change)
+    local color, lock = vim.g.terminal_color_0, vim.fn.islocked("g:terminal_color_0")
+    if lock == 1 then
+      vim.cmd("unlockvar g:terminal_color_0")
+    end
+    vim.g.terminal_color_0 = prior
+
+    eq(vim.g.colors_name, "default")
+    eq(color, baseline)
+    eq(lock, ({ unlocked = 0, missing = -1, locked = 1 })[case])
+    eq(ok, true)
+    eq(result, nil)
+  end
+end
+
 T["palette filters"]["exhaustion restores the scheme with an unchanged locked terminal color"] = function()
   vim.o.background = "light"
   vim.cmd.colorscheme("default")
@@ -275,25 +348,33 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   vim.g.terminal_color_0 = "#223344"
   vim.g.terminal_color_15 = nil
   vim.cmd.highlight("Comment guifg=#112233")
+  vim.cmd("highlight! default link LumirisRetryLink Comment")
 
   vim.fn.writefile({
     "hi Normal guibg=#fffbeb",
     "hi Comment guifg=#fedcba",
+    "hi! default link LumirisRetryLink String",
     "let g:terminal_color_0 = '#fedcba'",
+    "lockvar g:terminal_color_0",
     "let g:terminal_color_15 = '#fedcba'",
     "let g:colors_name = 'lumiris_a_reject'",
   }, palette_dir .. "/colors/lumiris_a_reject.vim")
   vim.fn.writefile({
     "hi Normal guibg=#112233",
+    "hi clear LumirisRetryLink",
     "let g:colors_name = 'lumiris_z_accept'",
   }, palette_dir .. "/colors/lumiris_z_accept.vim")
 
   local config = require("lumiris.config")
   local lumiris = require("lumiris")
   config.setup({ dark_only = true, include = { "lumiris_a_reject" } })
-  local exhausted = lumiris.change()
+  local ok_exhausted, exhausted = pcall(lumiris.change)
   local color_after_exhaustion = vim.g.terminal_color_0
   local missing_after_exhaustion = vim.g.terminal_color_15
+  local lock_after_exhaustion = vim.fn.islocked("g:terminal_color_0")
+  if lock_after_exhaustion == 1 then
+    vim.cmd("unlockvar g:terminal_color_0")
+  end
 
   config.setup({ dark_only = true, include = { "lumiris_a_reject", "lumiris_z_accept" } })
   vim.g.terminal_color_1 = "#334455"
@@ -315,16 +396,24 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   local color_after_accept = vim.g.terminal_color_0
   local missing_after_accept = vim.g.terminal_color_15
   local locked_after_accept = vim.g.terminal_color_1
+  local lock_after_accept = vim.fn.islocked("g:terminal_color_0")
+  if lock_after_accept == 1 then
+    vim.cmd("unlockvar g:terminal_color_0")
+  end
   vim.cmd("unlockvar g:terminal_color_1")
   vim.g.terminal_color_0, vim.g.terminal_color_1, vim.g.terminal_color_15 = prior_color, prior_locked, prior_missing
 
+  eq(ok_exhausted, true)
   eq(exhausted, nil)
+  eq(lock_after_exhaustion, 0)
   eq(color_after_exhaustion, "#223344")
   eq(missing_after_exhaustion, nil)
   eq(ok and result, "lumiris_z_accept")
   eq(attempted, { "lumiris_a_reject", "lumiris_z_accept" })
   eq(vim.api.nvim_get_hl(0, { name = "Comment" }).fg, 0x112233)
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisRetryLink" }).link, "Comment")
   eq(color_after_accept, "#223344")
+  eq(lock_after_accept, 0)
   eq(locked_after_accept, "#334455")
   eq(missing_after_accept, nil)
 end
