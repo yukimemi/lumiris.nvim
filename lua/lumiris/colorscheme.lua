@@ -1,7 +1,7 @@
 local M = {}
 
--- vim.uv.now() (ms) of the last successful apply. `nil` = clock not primed yet.
-local last_change_ms = nil
+-- Rate-limit successful switches and searches that exhaust the palette filter.
+local last_rotation_ms = nil
 
 -- Discovered colorschemes from `colors_path`: name -> plugin root (the dir to
 -- prepend to the runtimepath as an apply fallback). Filled asynchronously by
@@ -189,28 +189,8 @@ function M.candidates()
   return out
 end
 
----Weighted-random pick avoiding `current` when alternatives exist.
----Like score shifts the baseline weight of 1; floors at 1 so disliked-but-not-hated
----schemes stay selectable.
----@param current? string
----@return string|nil
-function M.pick(current)
+local function pick_index(cands)
   local state = require("lumiris.state")
-  local cands = M.candidates()
-
-  if current and #cands > 1 then
-    local filtered = {}
-    for _, n in ipairs(cands) do
-      if n ~= current then
-        filtered[#filtered + 1] = n
-      end
-    end
-    cands = filtered
-  end
-  if #cands == 0 then
-    return nil
-  end
-
   local weights, total = {}, 0
   for i, name in ipairs(cands) do
     local w = state.weight(name) + 1
@@ -223,24 +203,32 @@ function M.pick(current)
 
   local roll = math.random() * total
   local acc = 0
-  for i, name in ipairs(cands) do
-    acc = acc + weights[i]
+  for i, weight in ipairs(weights) do
+    acc = acc + weight
     if roll <= acc then
-      return name
+      return i
     end
   end
-  return cands[#cands]
+  return #cands
 end
 
----Apply a colorscheme. Returns false (and logs) if the scheme errors out.
----@param name string
----@return boolean
-function M.apply(name)
-  local options = cfg()
-  if options.background == "dark" or options.background == "light" then
-    vim.o.background = options.background
+---Weighted-random pick avoiding `current` when alternatives exist.
+---@param current? string
+---@return string|nil
+function M.pick(current)
+  local cands = M.candidates()
+  if current and #cands > 1 then
+    local i = vim.fn.index(cands, current) + 1
+    if i > 0 then
+      table.remove(cands, i)
+    end
   end
+  if #cands > 0 then
+    return cands[pick_index(cands)]
+  end
+end
 
+local function load_scheme(name)
   local ok, err = pcall(vim.cmd.colorscheme, name)
   if not ok then
     -- The plugin manager (rvpm / lazy.nvim) normally lazy-loads the owning
@@ -257,16 +245,87 @@ function M.apply(name)
     require("lumiris.log").warn(("failed to apply '%s': %s"):format(name, tostring(err)))
     return false
   end
-  require("lumiris.state").last = name
-  last_change_ms = vim.uv.now()
-  require("lumiris.log").info("colorscheme -> " .. name)
   return true
+end
+
+local function record_switch(name)
+  require("lumiris.state").last = name
+  last_rotation_ms = vim.uv.now()
+  require("lumiris.log").info("colorscheme -> " .. name)
+end
+
+---Apply a colorscheme. Returns false (and logs) if the scheme errors out.
+---@param name string
+---@return boolean
+function M.apply(name)
+  local background = cfg().background
+  if background == "dark" or background == "light" then
+    vim.o.background = background
+  end
+  if not load_scheme(name) then
+    return false
+  end
+  record_switch(name)
+  return true
+end
+
+local function palette_matches(dark)
+  local bg = vim.api.nvim_get_hl(0, { name = "Normal", link = false, create = false }).bg
+  if not bg then
+    return false
+  end
+  local r, g, b = bit.rshift(bg, 16), bit.band(bit.rshift(bg, 8), 255), bit.band(bg, 255)
+  return (299 * r + 587 * g + 114 * b < 128000) == dark
+end
+
+local function set_trial_background(background)
+  if vim.o.background ~= background then
+    -- Changing the option normally reloads the active scheme. A load follows
+    -- immediately, so don't reload the previous trial (or let it reset &bg).
+    vim.g.colors_name = nil
+    vim.o.background = background
+  end
+end
+
+local function rotate_matching(current, options)
+  local cands = M.candidates()
+  for i, name in ipairs(cands) do
+    if name == current then
+      table.remove(cands, i)
+      break
+    end
+  end
+  if #cands == 0 then
+    return nil
+  end
+
+  local original_bg = vim.o.background
+  local trial_bg = options.background or original_bg
+  while #cands > 0 do
+    local i = pick_index(cands)
+    local name = cands[i]
+    cands[i] = cands[#cands]
+    cands[#cands] = nil
+    set_trial_background(trial_bg)
+    if load_scheme(name) and palette_matches(options.dark_only) then
+      record_switch(name)
+      return name
+    end
+  end
+
+  set_trial_background(original_bg)
+  load_scheme(current and current ~= "" and current or "default")
+  if not current or current == "" then
+    vim.g.colors_name = current
+  end
+  M.prime()
+  require("lumiris.log").debug("lumiris: no colorscheme matched the palette filter")
 end
 
 ---Prime the interval clock without switching (called on register/setup) so the
 ---first event after startup does not immediately flip the colorscheme.
 function M.prime()
-  last_change_ms = vim.uv.now()
+  last_rotation_ms = vim.uv.now()
 end
 
 ---Switch to a new colorscheme. The timer and autocmd call this without args; it
@@ -283,16 +342,19 @@ function M.rotate(opts)
 
   local options = cfg()
   if not opts.force and options.interval and options.interval > 0 then
-    if last_change_ms == nil then
-      last_change_ms = vim.uv.now() -- first tick primes; no switch yet
+    if last_rotation_ms == nil then
+      M.prime() -- first tick primes; no switch yet
       return nil
     end
-    if (vim.uv.now() - last_change_ms) < (options.interval * 1000) then
+    if (vim.uv.now() - last_rotation_ms) < (options.interval * 1000) then
       return nil
     end
   end
 
   local current = vim.g.colors_name
+  if options.dark_only or options.light_only then
+    return rotate_matching(current, options)
+  end
   for _ = 1, 5 do
     local name = M.pick(current)
     if not name then

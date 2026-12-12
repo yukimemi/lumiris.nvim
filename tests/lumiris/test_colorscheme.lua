@@ -81,4 +81,63 @@ T["colors_path discovers off-runtimepath colorschemes"] = function()
   vim.fn.delete(root, "rf")
 end
 
+local palette_dir
+T["palette filters"] = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      palette_dir = vim.fn.tempname()
+      vim.fn.mkdir(palette_dir .. "/colors", "p")
+      for name, bg in pairs({ lumiris_dark = "#1f1f1f", lumiris_light = "#fffbeb", lumiris_transparent = "NONE" }) do
+        vim.fn.writefile({
+          "hi clear",
+          "hi Normal guifg=#808080 guibg=" .. bg,
+          "let g:colors_name = '" .. name .. "'",
+        }, palette_dir .. "/colors/" .. name .. ".vim")
+      end
+      vim.opt.runtimepath:prepend(palette_dir)
+      vim.o.background = "dark"
+    end,
+    post_case = function()
+      vim.cmd.colorscheme("default")
+      vim.opt.runtimepath:remove(palette_dir)
+      vim.fn.delete(palette_dir, "rf")
+    end,
+  },
+})
+
+T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  vim.cmd.colorscheme("lumiris_dark")
+  config.setup({ dark_only = true, include = { "lumiris_light", "lumiris_transparent" } })
+
+  eq(lumiris.change(), nil)
+  eq(vim.g.colors_name, "lumiris_dark")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0x1f1f1f)
+  eq(vim.o.background, "dark")
+
+  config.setup({ dark_only = true, include = { "lumiris_dark", "lumiris_light" } })
+  vim.cmd.colorscheme("lumiris_light")
+  eq(lumiris.change(), "lumiris_dark")
+end
+
+T["palette filters"]["light_only accepts an explicit light background despite background=dark"] = function()
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  vim.cmd.colorscheme("lumiris_dark")
+  config.setup({ light_only = true, include = { "lumiris_transparent" } })
+  eq(lumiris.change(), nil)
+  eq(vim.g.colors_name, "lumiris_dark")
+
+  config.setup({ light_only = true, include = { "lumiris_dark", "lumiris_light", "lumiris_transparent" } })
+  eq(lumiris.change(), "lumiris_light")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0xfffbeb)
+end
+
+T["palette filters"]["the two filters cannot be enabled together"] = function()
+  MiniTest.expect.error(function()
+    require("lumiris").setup({ dark_only = true, light_only = true })
+  end, "dark_only and light_only are mutually exclusive")
+end
+
 return T
