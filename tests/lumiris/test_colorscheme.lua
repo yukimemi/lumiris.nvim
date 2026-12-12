@@ -81,4 +81,347 @@ T["colors_path discovers off-runtimepath colorschemes"] = function()
   vim.fn.delete(root, "rf")
 end
 
+local palette_dir
+local palette_hooks
+T["palette filters"] = MiniTest.new_set({
+  hooks = {
+    pre_case = function()
+      palette_dir = vim.fn.tempname()
+      vim.fn.mkdir(palette_dir .. "/colors", "p")
+      for name, bg in pairs({ lumiris_dark = "#1f1f1f", lumiris_light = "#fffbeb", lumiris_transparent = "NONE" }) do
+        vim.fn.writefile({
+          "hi clear",
+          "hi Normal guifg=#808080 guibg=" .. bg,
+          "let g:colors_name = '" .. name .. "'",
+        }, palette_dir .. "/colors/" .. name .. ".vim")
+      end
+      vim.fn.writefile({
+        "hi Normal guifg=#808080",
+        "let g:colors_name = 'lumiris_fg_only'",
+      }, palette_dir .. "/colors/lumiris_fg_only.vim")
+      palette_hooks = vim.api.nvim_create_augroup("LumirisTestPalette", { clear = true })
+      vim.opt.runtimepath:prepend(palette_dir)
+      vim.o.background = "dark"
+    end,
+    post_case = function()
+      vim.api.nvim_del_augroup_by_id(palette_hooks)
+      vim.cmd.colorscheme("default")
+      vim.opt.runtimepath:remove(palette_dir)
+      vim.fn.delete(palette_dir, "rf")
+    end,
+  },
+})
+
+T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  vim.cmd.colorscheme("lumiris_dark")
+  config.setup({ dark_only = true, include = { "lumiris_light", "lumiris_transparent" } })
+
+  eq(lumiris.change(), nil)
+  eq(vim.g.colors_name, "lumiris_dark")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0x1f1f1f)
+  eq(vim.o.background, "dark")
+
+  config.setup({ dark_only = true, include = { "lumiris_dark", "lumiris_light" } })
+  vim.cmd.colorscheme("lumiris_light")
+  eq(lumiris.change(), "lumiris_dark")
+end
+
+T["palette filters"]["light_only accepts an explicit light background despite background=dark"] = function()
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  vim.cmd.colorscheme("lumiris_dark")
+  config.setup({ light_only = true, include = { "lumiris_transparent" } })
+  eq(lumiris.change(), nil)
+  eq(vim.g.colors_name, "lumiris_dark")
+
+  config.setup({ light_only = true, include = { "lumiris_dark", "lumiris_light", "lumiris_transparent" } })
+  eq(lumiris.change(), "lumiris_light")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0xfffbeb)
+end
+
+T["palette filters"]["a foreground-only scheme cannot inherit the active Normal background"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guibg=#112233")
+  require("lumiris.config").setup({ dark_only = true, include = { "lumiris_fg_only" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.g.colors_name, "habamax")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0x112233)
+end
+
+T["palette filters"]["a background-only scheme preserves the other Normal attributes"] = function()
+  vim.fn.writefile({
+    "hi Normal guibg=#112233",
+    "let g:colors_name = 'lumiris_bg_only'",
+  }, palette_dir .. "/colors/lumiris_bg_only.vim")
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guifg=#abcdef guibg=#112233 gui=italic ctermfg=2 ctermbg=4 cterm=underline")
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  require("lumiris.config").setup({ dark_only = true, include = { "lumiris_bg_only" } })
+
+  eq(require("lumiris").change(), "lumiris_bg_only")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }), normal)
+end
+
+for _, case in ipairs({ "named scheme", "unnamed scheme", "reload blocked by ColorSchemePre" }) do
+  T["palette filters"]["no match preserves active highlights: " .. case] = function()
+    if case == "unnamed scheme" then
+      vim.cmd.colorscheme("default")
+      vim.g.colors_name = nil
+    else
+      vim.cmd.colorscheme("habamax")
+    end
+    vim.cmd.highlight("Normal guibg=#112233")
+    vim.cmd.highlight("Comment gui=italic cterm=NONE guifg=#aabbcc")
+    vim.api.nvim_set_hl(0, "String", { link = "Comment" })
+    local hl = vim.api.nvim_get_hl(0, {})
+    local name = vim.g.colors_name
+
+    if case == "reload blocked by ColorSchemePre" then
+      vim.api.nvim_create_autocmd("ColorSchemePre", {
+        group = palette_hooks,
+        pattern = "habamax",
+        callback = function()
+          error("cannot reload habamax")
+        end,
+      })
+    end
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = palette_hooks,
+      pattern = "shine",
+      callback = function()
+        vim.api.nvim_set_hl(0, "LumirisTrialOnly", { bg = 0xffffff })
+      end,
+    })
+    require("lumiris.config").setup({ dark_only = true, background = "light", include = { "shine" } })
+
+    eq(require("lumiris").change(), nil)
+    eq(vim.g.colors_name, name)
+    eq(vim.o.background, "dark")
+    for _, group in ipairs({ "Normal", "Comment", "String", "LumirisTrialOnly" }) do
+      eq(vim.api.nvim_get_hl(0, { name = group, create = false }), hl[group] or {})
+    end
+  end
+end
+
+T["palette filters"]["rollback preserves references to Normal colors"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guifg=#abcdef guibg=#112233")
+  vim.cmd.highlight("LumirisAlias guifg=fg guibg=bg guisp=fg gui=undercurl cterm=underline")
+  vim.cmd.highlight("LumirisSameRGB guifg=fg")
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "shine",
+    callback = function()
+      vim.cmd.highlight("LumirisSameRGB guifg=#abcdef")
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.g.colors_name, "habamax")
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisAlias" }), {
+    fg = 0xabcdef,
+    bg = 0x112233,
+    sp = 0xabcdef,
+    undercurl = true,
+    cterm = { underline = true },
+  })
+  vim.cmd.highlight("Normal guifg=#fedcba guibg=#223344")
+  local alias = vim.api.nvim_get_hl(0, { name = "LumirisAlias" })
+  eq({ alias.fg, alias.bg, alias.sp }, { 0xfedcba, 0x223344, 0xfedcba })
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisSameRGB" }).fg, 0xfedcba)
+end
+
+T["palette filters"]["rollback keeps a reference to an unset Normal background"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guibg=NONE")
+  vim.cmd.highlight("LumirisTransparentAlias guibg=bg")
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisTransparentAlias" }).bg, nil)
+  vim.cmd.highlight("Normal guibg=#223344")
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisTransparentAlias" }).bg, 0x223344)
+end
+
+T["palette filters"]["a rejected trial restores default links independently of active links"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd("highlight! default link LumirisDefaultLink Comment")
+  vim.cmd("highlight! default link LumirisHiddenLink Comment")
+  vim.cmd("highlight! link LumirisHiddenLink Special")
+  vim.cmd("highlight! link LumirisOrdinaryLink Comment")
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "shine",
+    callback = function()
+      for _, group in ipairs({ "LumirisDefaultLink", "LumirisHiddenLink", "LumirisOrdinaryLink", "LumirisNewLink" }) do
+        vim.cmd("highlight! default link " .. group .. " String")
+      end
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  local function link(group)
+    return vim.api.nvim_get_hl(0, { name = group, create = false }).link
+  end
+  eq(link("LumirisDefaultLink"), "Comment")
+  eq(link("LumirisHiddenLink"), "Special")
+  eq(link("LumirisOrdinaryLink"), "Comment")
+  for _, group in ipairs({ "LumirisDefaultLink", "LumirisHiddenLink", "LumirisOrdinaryLink", "LumirisNewLink" }) do
+    vim.cmd.highlight("clear " .. group)
+  end
+  eq(link("LumirisDefaultLink"), "Comment")
+  eq(link("LumirisHiddenLink"), "Comment")
+  eq(link("LumirisOrdinaryLink"), nil)
+  eq(link("LumirisNewLink"), nil)
+end
+
+for _, case in ipairs({ "unlocked", "missing", "locked" }) do
+  T["palette filters"]["exhaustion rolls back a trial's terminal lock; baseline: " .. case] = function()
+    vim.o.background = "light"
+    vim.cmd.colorscheme("default")
+    local prior = vim.g.terminal_color_0
+    local baseline = case ~= "missing" and "#222222" or nil
+    vim.g.terminal_color_0 = baseline
+    if case == "locked" then
+      vim.cmd("lockvar g:terminal_color_0")
+    end
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = palette_hooks,
+      pattern = "shine",
+      callback = function()
+        if case == "locked" then
+          vim.cmd("unlockvar g:terminal_color_0")
+        end
+        vim.g.terminal_color_0 = "#eeeeee"
+        if case ~= "locked" then
+          vim.cmd("lockvar g:terminal_color_0")
+        end
+      end,
+    })
+    require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+    local ok, result = pcall(require("lumiris").change)
+    local color, lock = vim.g.terminal_color_0, vim.fn.islocked("g:terminal_color_0")
+    if lock == 1 then
+      vim.cmd("unlockvar g:terminal_color_0")
+    end
+    vim.g.terminal_color_0 = prior
+
+    eq(vim.g.colors_name, "default")
+    eq(color, baseline)
+    eq(lock, ({ unlocked = 0, missing = -1, locked = 1 })[case])
+    eq(ok, true)
+    eq(result, nil)
+  end
+end
+
+T["palette filters"]["exhaustion restores the scheme with an unchanged locked terminal color"] = function()
+  vim.o.background = "light"
+  vim.cmd.colorscheme("default")
+  local prior_color = vim.g.terminal_color_0
+  vim.g.terminal_color_0 = "#223344"
+  vim.cmd("lockvar g:terminal_color_0")
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  local ok, result = pcall(require("lumiris").change)
+  local color = vim.g.terminal_color_0
+  local locked = vim.fn.islocked("g:terminal_color_0")
+  vim.cmd("unlockvar g:terminal_color_0")
+  vim.g.terminal_color_0 = prior_color
+
+  eq(vim.g.colors_name, "default")
+  eq(color, "#223344")
+  eq(locked, 1)
+  eq(ok, true)
+  eq(result, nil)
+end
+
+T["palette filters"]["a rejected trial does not contaminate the next partial scheme"] = function()
+  local prior_color, prior_locked, prior_missing =
+    vim.g.terminal_color_0, vim.g.terminal_color_1, vim.g.terminal_color_15
+  vim.cmd.colorscheme("lumiris_dark")
+  vim.g.terminal_color_0 = "#223344"
+  vim.g.terminal_color_15 = nil
+  vim.cmd.highlight("Comment guifg=#112233")
+  vim.cmd("highlight! default link LumirisRetryLink Comment")
+
+  vim.fn.writefile({
+    "hi Normal guibg=#fffbeb",
+    "hi Comment guifg=#fedcba",
+    "hi! default link LumirisRetryLink String",
+    "let g:terminal_color_0 = '#fedcba'",
+    "lockvar g:terminal_color_0",
+    "let g:terminal_color_15 = '#fedcba'",
+    "let g:colors_name = 'lumiris_a_reject'",
+  }, palette_dir .. "/colors/lumiris_a_reject.vim")
+  vim.fn.writefile({
+    "hi Normal guibg=#112233",
+    "hi clear LumirisRetryLink",
+    "let g:colors_name = 'lumiris_z_accept'",
+  }, palette_dir .. "/colors/lumiris_z_accept.vim")
+
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  config.setup({ dark_only = true, include = { "lumiris_a_reject" } })
+  local ok_exhausted, exhausted = pcall(lumiris.change)
+  local color_after_exhaustion = vim.g.terminal_color_0
+  local missing_after_exhaustion = vim.g.terminal_color_15
+  local lock_after_exhaustion = vim.fn.islocked("g:terminal_color_0")
+  if lock_after_exhaustion == 1 then
+    vim.cmd("unlockvar g:terminal_color_0")
+  end
+
+  config.setup({ dark_only = true, include = { "lumiris_a_reject", "lumiris_z_accept" } })
+  vim.g.terminal_color_1 = "#334455"
+  vim.cmd("lockvar g:terminal_color_1")
+  local attempted = {}
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = { "lumiris_a_reject", "lumiris_z_accept" },
+    callback = function(event)
+      attempted[#attempted + 1] = event.match
+    end,
+  })
+  local random = math.random
+  math.random = function()
+    return 0
+  end
+  local ok, result = pcall(lumiris.change)
+  math.random = random
+  local color_after_accept = vim.g.terminal_color_0
+  local missing_after_accept = vim.g.terminal_color_15
+  local locked_after_accept = vim.g.terminal_color_1
+  local lock_after_accept = vim.fn.islocked("g:terminal_color_0")
+  if lock_after_accept == 1 then
+    vim.cmd("unlockvar g:terminal_color_0")
+  end
+  vim.cmd("unlockvar g:terminal_color_1")
+  vim.g.terminal_color_0, vim.g.terminal_color_1, vim.g.terminal_color_15 = prior_color, prior_locked, prior_missing
+
+  eq(ok_exhausted, true)
+  eq(exhausted, nil)
+  eq(lock_after_exhaustion, 0)
+  eq(color_after_exhaustion, "#223344")
+  eq(missing_after_exhaustion, nil)
+  eq(ok and result, "lumiris_z_accept")
+  eq(attempted, { "lumiris_a_reject", "lumiris_z_accept" })
+  eq(vim.api.nvim_get_hl(0, { name = "Comment" }).fg, 0x112233)
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisRetryLink" }).link, "Comment")
+  eq(color_after_accept, "#223344")
+  eq(lock_after_accept, 0)
+  eq(locked_after_accept, "#334455")
+  eq(missing_after_accept, nil)
+end
+
+T["palette filters"]["the two filters cannot be enabled together"] = function()
+  MiniTest.expect.error(function()
+    require("lumiris").setup({ dark_only = true, light_only = true })
+  end, "dark_only and light_only are mutually exclusive")
+end
+
 return T

@@ -80,6 +80,8 @@ require("lumiris").setup({
   interval = 3600,                         -- seconds; 0 = switch on every event
   events = { "FocusLost", "CursorHold" },  -- events that may trigger a switch (rate-limited by interval)
   background = nil,                        -- "dark"|"light"|nil (force &background before applying)
+  dark_only = false,                       -- rotate only to dark palettes
+  light_only = false,                      -- rotate only to light palettes
   include = {},                            -- allowlist of colorscheme names (empty = all installed)
   exclude = {},                            -- denylist of colorscheme names
   state_path = vim.fn.stdpath("state") .. "/lumiris/prefs.json",
@@ -89,6 +91,14 @@ require("lumiris").setup({
 `interval` rate-limits switching: events fire often (e.g. `CursorHold`) but the
 colorscheme only changes once `interval` seconds have elapsed. Set `interval = 0`
 to switch on *every* event instead.
+
+Set either `dark_only = true` or `light_only = true` to filter by the
+colorscheme's actual `Normal` background, not the value of `&background`.
+Schemes without an explicit RGB background (for example, transparent schemes)
+are skipped. Lumiris loads candidates to check their colors, so their
+`ColorScheme` hooks can run even when they are skipped. If none match, Lumiris
+restores the previous global highlights without reloading the previous
+colorscheme. Both filters also apply to `:LumirisChange`.
 
 `setup()` picks a colorscheme immediately when none is active yet, so a fresh
 session never sits on `default` waiting for the first `interval` to elapse. If
@@ -115,7 +125,7 @@ lumiris.like("habamax")  -- defaults to current colorscheme
 lumiris.hate("blue")
 lumiris.enable()
 lumiris.disable()
-lumiris.candidates()     -- string[] of eligible colorschemes
+lumiris.candidates()     -- string[] of candidates before checking their palettes
 ```
 
 Preferences are stored as JSON at `state_path`.
