@@ -206,6 +206,61 @@ for _, case in ipairs({ "named scheme", "unnamed scheme", "reload blocked by Col
   end
 end
 
+T["palette filters"]["a rejected trial does not contaminate the next partial scheme"] = function()
+  local prior_color, prior_missing = vim.g.terminal_color_0, vim.g.terminal_color_15
+  vim.cmd.colorscheme("lumiris_dark")
+  vim.g.terminal_color_0 = "#223344"
+  vim.g.terminal_color_15 = nil
+  vim.cmd.highlight("Comment guifg=#112233")
+
+  vim.fn.writefile({
+    "hi Normal guibg=#fffbeb",
+    "hi Comment guifg=#fedcba",
+    "let g:terminal_color_0 = '#fedcba'",
+    "let g:terminal_color_15 = '#fedcba'",
+    "let g:colors_name = 'lumiris_a_reject'",
+  }, palette_dir .. "/colors/lumiris_a_reject.vim")
+  vim.fn.writefile({
+    "hi Normal guibg=#112233",
+    "let g:colors_name = 'lumiris_z_accept'",
+  }, palette_dir .. "/colors/lumiris_z_accept.vim")
+
+  local config = require("lumiris.config")
+  local lumiris = require("lumiris")
+  config.setup({ dark_only = true, include = { "lumiris_a_reject" } })
+  local exhausted = lumiris.change()
+  local color_after_exhaustion = vim.g.terminal_color_0
+  local missing_after_exhaustion = vim.g.terminal_color_15
+
+  config.setup({ dark_only = true, include = { "lumiris_a_reject", "lumiris_z_accept" } })
+  local attempted = {}
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = { "lumiris_a_reject", "lumiris_z_accept" },
+    callback = function(event)
+      attempted[#attempted + 1] = event.match
+    end,
+  })
+  local random = math.random
+  math.random = function()
+    return 0
+  end
+  local ok, result = pcall(lumiris.change)
+  math.random = random
+  local color_after_accept = vim.g.terminal_color_0
+  local missing_after_accept = vim.g.terminal_color_15
+  vim.g.terminal_color_0, vim.g.terminal_color_15 = prior_color, prior_missing
+
+  eq(exhausted, nil)
+  eq(color_after_exhaustion, "#223344")
+  eq(missing_after_exhaustion, nil)
+  eq(ok and result, "lumiris_z_accept")
+  eq(attempted, { "lumiris_a_reject", "lumiris_z_accept" })
+  eq(vim.api.nvim_get_hl(0, { name = "Comment" }).fg, 0x112233)
+  eq(color_after_accept, "#223344")
+  eq(missing_after_accept, nil)
+end
+
 T["palette filters"]["the two filters cannot be enabled together"] = function()
   MiniTest.expect.error(function()
     require("lumiris").setup({ dark_only = true, light_only = true })

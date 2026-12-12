@@ -319,24 +319,39 @@ local function rotate_matching(current, options)
 
   local original_bg = vim.o.background
   local highlights = vim.api.nvim_get_hl(0, {})
+  local terminal_colors = {}
+  for i = 0, 15 do
+    terminal_colors[i] = vim.g["terminal_color_" .. i]
+  end
   local trial_bg = options.background or original_bg
+  set_trial_background(trial_bg)
+  local trial_highlights = trial_bg == original_bg and highlights or vim.api.nvim_get_hl(0, {})
+  local trial_name = vim.g.colors_name
   while #cands > 0 do
     local i = pick_index(cands)
     local name = cands[i]
     cands[i] = cands[#cands]
     cands[#cands] = nil
-    set_trial_background(trial_bg)
     -- Drop only the inherited RGB background; partial schemes keep other attributes.
     vim.cmd.highlight("Normal guibg=NONE")
     if load_scheme(name) and palette_matches(options.dark_only) then
       record_switch(name)
       return name
     end
+
+    local retry = #cands > 0
+    set_trial_background(retry and trial_bg or original_bg)
+    restore_highlights(retry and trial_highlights or highlights)
+    for j = 0, 15 do
+      vim.g["terminal_color_" .. j] = terminal_colors[j]
+    end
+    if retry then
+      vim.g.colors_name = trial_name
+    else
+      vim.g.colors_name = current
+    end
   end
 
-  set_trial_background(original_bg)
-  restore_highlights(highlights)
-  vim.g.colors_name = current
   M.prime()
   require("lumiris.log").debug("lumiris: no colorscheme matched the palette filter")
 end
