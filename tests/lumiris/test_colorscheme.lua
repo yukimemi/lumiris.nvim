@@ -82,6 +82,7 @@ T["colors_path discovers off-runtimepath colorschemes"] = function()
 end
 
 local palette_dir
+local palette_hooks
 T["palette filters"] = MiniTest.new_set({
   hooks = {
     pre_case = function()
@@ -94,10 +95,16 @@ T["palette filters"] = MiniTest.new_set({
           "let g:colors_name = '" .. name .. "'",
         }, palette_dir .. "/colors/" .. name .. ".vim")
       end
+      vim.fn.writefile({
+        "hi Normal guifg=#808080",
+        "let g:colors_name = 'lumiris_fg_only'",
+      }, palette_dir .. "/colors/lumiris_fg_only.vim")
+      palette_hooks = vim.api.nvim_create_augroup("LumirisTestPalette", { clear = true })
       vim.opt.runtimepath:prepend(palette_dir)
       vim.o.background = "dark"
     end,
     post_case = function()
+      vim.api.nvim_del_augroup_by_id(palette_hooks)
       vim.cmd.colorscheme("default")
       vim.opt.runtimepath:remove(palette_dir)
       vim.fn.delete(palette_dir, "rf")
@@ -132,6 +139,57 @@ T["palette filters"]["light_only accepts an explicit light background despite ba
   config.setup({ light_only = true, include = { "lumiris_dark", "lumiris_light", "lumiris_transparent" } })
   eq(lumiris.change(), "lumiris_light")
   eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0xfffbeb)
+end
+
+T["palette filters"]["a foreground-only scheme cannot inherit the active Normal background"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guibg=#112233")
+  require("lumiris.config").setup({ dark_only = true, include = { "lumiris_fg_only" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.g.colors_name, "habamax")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0x112233)
+end
+
+for _, case in ipairs({ "named scheme", "unnamed scheme", "reload blocked by ColorSchemePre" }) do
+  T["palette filters"]["no match preserves active highlights: " .. case] = function()
+    if case == "unnamed scheme" then
+      vim.cmd.colorscheme("default")
+      vim.g.colors_name = nil
+    else
+      vim.cmd.colorscheme("habamax")
+    end
+    vim.cmd.highlight("Normal guibg=#112233")
+    vim.cmd.highlight("Comment gui=italic cterm=NONE guifg=#aabbcc")
+    vim.api.nvim_set_hl(0, "String", { link = "Comment" })
+    local hl = vim.api.nvim_get_hl(0, {})
+    local name = vim.g.colors_name
+
+    if case == "reload blocked by ColorSchemePre" then
+      vim.api.nvim_create_autocmd("ColorSchemePre", {
+        group = palette_hooks,
+        pattern = "habamax",
+        callback = function()
+          error("cannot reload habamax")
+        end,
+      })
+    end
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = palette_hooks,
+      pattern = "shine",
+      callback = function()
+        vim.api.nvim_set_hl(0, "LumirisTrialOnly", { bg = 0xffffff })
+      end,
+    })
+    require("lumiris.config").setup({ dark_only = true, background = "light", include = { "shine" } })
+
+    eq(require("lumiris").change(), nil)
+    eq(vim.g.colors_name, name)
+    eq(vim.o.background, "dark")
+    for _, group in ipairs({ "Normal", "Comment", "String", "LumirisTrialOnly" }) do
+      eq(vim.api.nvim_get_hl(0, { name = group, create = false }), hl[group] or {})
+    end
+  end
 end
 
 T["palette filters"]["the two filters cannot be enabled together"] = function()

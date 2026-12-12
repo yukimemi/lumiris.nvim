@@ -287,6 +287,24 @@ local function set_trial_background(background)
   end
 end
 
+local function restore_highlights(saved)
+  local active = vim.api.nvim_get_hl(0, {})
+  local empty = vim.empty_dict()
+  for name, attrs in pairs(saved) do
+    if not vim.deep_equal(attrs, active[name]) then
+      -- Without an explicit cterm table, nvim_set_hl copies the GUI styles.
+      attrs.cterm = attrs.cterm or empty
+      attrs.force = true
+      vim.api.nvim_set_hl(0, name, attrs)
+    end
+  end
+  for name in pairs(active) do
+    if not saved[name] then
+      vim.api.nvim_set_hl(0, name, empty)
+    end
+  end
+end
+
 local function rotate_matching(current, options)
   local cands = M.candidates()
   for i, name in ipairs(cands) do
@@ -300,6 +318,7 @@ local function rotate_matching(current, options)
   end
 
   local original_bg = vim.o.background
+  local highlights = vim.api.nvim_get_hl(0, {})
   local trial_bg = options.background or original_bg
   while #cands > 0 do
     local i = pick_index(cands)
@@ -307,6 +326,8 @@ local function rotate_matching(current, options)
     cands[i] = cands[#cands]
     cands[#cands] = nil
     set_trial_background(trial_bg)
+    -- A partial scheme must not pass based on a previous trial's Normal.
+    vim.api.nvim_set_hl(0, "Normal", {})
     if load_scheme(name) and palette_matches(options.dark_only) then
       record_switch(name)
       return name
@@ -314,10 +335,8 @@ local function rotate_matching(current, options)
   end
 
   set_trial_background(original_bg)
-  load_scheme(current and current ~= "" and current or "default")
-  if not current or current == "" then
-    vim.g.colors_name = current
-  end
+  restore_highlights(highlights)
+  vim.g.colors_name = current
   M.prime()
   require("lumiris.log").debug("lumiris: no colorscheme matched the palette filter")
 end
