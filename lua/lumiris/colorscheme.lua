@@ -287,19 +287,57 @@ local function set_trial_background(background)
   end
 end
 
-local function restore_highlights(saved)
-  local active = vim.api.nvim_get_hl(0, {})
-  local empty = vim.empty_dict()
-  for name, attrs in pairs(saved) do
-    if not vim.deep_equal(attrs, active[name]) then
-      -- Without an explicit cterm table, nvim_set_hl copies the GUI styles.
-      attrs.cterm = attrs.cterm or empty
-      attrs.force = true
-      vim.api.nvim_set_hl(0, name, attrs)
+local function snapshot_highlights()
+  local groups = vim.api.nvim_get_hl(0, {})
+  local aliases = {}
+  local channels = { "fg", "bg", "sp" }
+  -- nvim_get_hl returns resolved RGB values, not references to Normal.
+  for name in pairs(groups) do
+    local id = vim.fn.hlID(name)
+    for _, channel in ipairs(channels) do
+      local color = vim.fn.synIDattr(id, channel, "gui")
+      if color == "fg" or color == "bg" then
+        local args = aliases[name] or { name }
+        args[#args + 1] = "gui" .. channel .. "=" .. color
+        aliases[name] = args
+      end
     end
   end
-  for name in pairs(active) do
-    if not saved[name] then
+  return { groups = groups, aliases = aliases }
+end
+
+local function restore_highlights(saved)
+  local active = snapshot_highlights()
+  local empty = vim.empty_dict()
+  local function restore(name, attrs)
+    local aliases = saved.aliases[name]
+    if not vim.deep_equal(attrs, active.groups[name]) or not vim.deep_equal(aliases, active.aliases[name]) then
+      -- Without an explicit cterm table, nvim_set_hl copies the GUI styles.
+      local opts = vim.tbl_extend("keep", { cterm = attrs.cterm or empty, force = true }, attrs)
+      vim.api.nvim_set_hl(0, name, opts)
+      if aliases then
+        -- Unlike nvim_set_hl, :highlight accepts aliases to unset Normal colors.
+        vim.cmd.highlight({ args = aliases })
+        if attrs.link then
+          vim.cmd.highlight({ args = { "link", name, attrs.link }, bang = true })
+        end
+      end
+    end
+  end
+
+  -- Set Normal before restoring groups that refer to its colors.
+  if saved.groups.Normal then
+    restore("Normal", saved.groups.Normal)
+  elseif active.groups.Normal then
+    vim.api.nvim_set_hl(0, "Normal", empty)
+  end
+  for name, attrs in pairs(saved.groups) do
+    if name ~= "Normal" then
+      restore(name, attrs)
+    end
+  end
+  for name in pairs(active.groups) do
+    if name ~= "Normal" and not saved.groups[name] then
       vim.api.nvim_set_hl(0, name, empty)
     end
   end
@@ -318,14 +356,14 @@ local function rotate_matching(current, options)
   end
 
   local original_bg = vim.o.background
-  local highlights = vim.api.nvim_get_hl(0, {})
+  local highlights = snapshot_highlights()
   local terminal_colors = {}
   for i = 0, 15 do
     terminal_colors[i] = vim.g["terminal_color_" .. i]
   end
   local trial_bg = options.background or original_bg
   set_trial_background(trial_bg)
-  local trial_highlights = trial_bg == original_bg and highlights or vim.api.nvim_get_hl(0, {})
+  local trial_highlights = trial_bg == original_bg and highlights or snapshot_highlights()
   local trial_name = vim.g.colors_name
   while #cands > 0 do
     local i = pick_index(cands)
@@ -343,7 +381,10 @@ local function rotate_matching(current, options)
     set_trial_background(retry and trial_bg or original_bg)
     restore_highlights(retry and trial_highlights or highlights)
     for j = 0, 15 do
-      vim.g["terminal_color_" .. j] = terminal_colors[j]
+      local key = "terminal_color_" .. j
+      if not vim.deep_equal(vim.g[key], terminal_colors[j]) then
+        vim.g[key] = terminal_colors[j]
+      end
     end
     if retry then
       vim.g.colors_name = trial_name

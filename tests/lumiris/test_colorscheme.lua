@@ -206,8 +206,71 @@ for _, case in ipairs({ "named scheme", "unnamed scheme", "reload blocked by Col
   end
 end
 
+T["palette filters"]["rollback preserves references to Normal colors"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guifg=#abcdef guibg=#112233")
+  vim.cmd.highlight("LumirisAlias guifg=fg guibg=bg guisp=fg gui=undercurl cterm=underline")
+  vim.cmd.highlight("LumirisSameRGB guifg=fg")
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "shine",
+    callback = function()
+      vim.cmd.highlight("LumirisSameRGB guifg=#abcdef")
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.g.colors_name, "habamax")
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisAlias" }), {
+    fg = 0xabcdef,
+    bg = 0x112233,
+    sp = 0xabcdef,
+    undercurl = true,
+    cterm = { underline = true },
+  })
+  vim.cmd.highlight("Normal guifg=#fedcba guibg=#223344")
+  local alias = vim.api.nvim_get_hl(0, { name = "LumirisAlias" })
+  eq({ alias.fg, alias.bg, alias.sp }, { 0xfedcba, 0x223344, 0xfedcba })
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisSameRGB" }).fg, 0xfedcba)
+end
+
+T["palette filters"]["rollback keeps a reference to an unset Normal background"] = function()
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guibg=NONE")
+  vim.cmd.highlight("LumirisTransparentAlias guibg=bg")
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisTransparentAlias" }).bg, nil)
+  vim.cmd.highlight("Normal guibg=#223344")
+  eq(vim.api.nvim_get_hl(0, { name = "LumirisTransparentAlias" }).bg, 0x223344)
+end
+
+T["palette filters"]["exhaustion restores the scheme with an unchanged locked terminal color"] = function()
+  vim.o.background = "light"
+  vim.cmd.colorscheme("default")
+  local prior_color = vim.g.terminal_color_0
+  vim.g.terminal_color_0 = "#223344"
+  vim.cmd("lockvar g:terminal_color_0")
+  require("lumiris.config").setup({ dark_only = true, include = { "shine" } })
+
+  local ok, result = pcall(require("lumiris").change)
+  local color = vim.g.terminal_color_0
+  local locked = vim.fn.islocked("g:terminal_color_0")
+  vim.cmd("unlockvar g:terminal_color_0")
+  vim.g.terminal_color_0 = prior_color
+
+  eq(vim.g.colors_name, "default")
+  eq(color, "#223344")
+  eq(locked, 1)
+  eq(ok, true)
+  eq(result, nil)
+end
+
 T["palette filters"]["a rejected trial does not contaminate the next partial scheme"] = function()
-  local prior_color, prior_missing = vim.g.terminal_color_0, vim.g.terminal_color_15
+  local prior_color, prior_locked, prior_missing =
+    vim.g.terminal_color_0, vim.g.terminal_color_1, vim.g.terminal_color_15
   vim.cmd.colorscheme("lumiris_dark")
   vim.g.terminal_color_0 = "#223344"
   vim.g.terminal_color_15 = nil
@@ -233,6 +296,8 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   local missing_after_exhaustion = vim.g.terminal_color_15
 
   config.setup({ dark_only = true, include = { "lumiris_a_reject", "lumiris_z_accept" } })
+  vim.g.terminal_color_1 = "#334455"
+  vim.cmd("lockvar g:terminal_color_1")
   local attempted = {}
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = palette_hooks,
@@ -249,7 +314,9 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   math.random = random
   local color_after_accept = vim.g.terminal_color_0
   local missing_after_accept = vim.g.terminal_color_15
-  vim.g.terminal_color_0, vim.g.terminal_color_15 = prior_color, prior_missing
+  local locked_after_accept = vim.g.terminal_color_1
+  vim.cmd("unlockvar g:terminal_color_1")
+  vim.g.terminal_color_0, vim.g.terminal_color_1, vim.g.terminal_color_15 = prior_color, prior_locked, prior_missing
 
   eq(exhausted, nil)
   eq(color_after_exhaustion, "#223344")
@@ -258,6 +325,7 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   eq(attempted, { "lumiris_a_reject", "lumiris_z_accept" })
   eq(vim.api.nvim_get_hl(0, { name = "Comment" }).fg, 0x112233)
   eq(color_after_accept, "#223344")
+  eq(locked_after_accept, "#334455")
   eq(missing_after_accept, nil)
 end
 
