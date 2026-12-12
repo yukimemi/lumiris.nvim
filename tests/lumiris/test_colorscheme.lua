@@ -151,6 +151,20 @@ T["palette filters"]["a foreground-only scheme cannot inherit the active Normal 
   eq(vim.api.nvim_get_hl(0, { name = "Normal" }).bg, 0x112233)
 end
 
+T["palette filters"]["a background-only scheme preserves the other Normal attributes"] = function()
+  vim.fn.writefile({
+    "hi Normal guibg=#112233",
+    "let g:colors_name = 'lumiris_bg_only'",
+  }, palette_dir .. "/colors/lumiris_bg_only.vim")
+  vim.cmd.colorscheme("habamax")
+  vim.cmd.highlight("Normal guifg=#abcdef guibg=#112233 gui=italic ctermfg=2 ctermbg=4 cterm=underline")
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  require("lumiris.config").setup({ dark_only = true, include = { "lumiris_bg_only" } })
+
+  eq(require("lumiris").change(), "lumiris_bg_only")
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }), normal)
+end
+
 for _, case in ipairs({ "named scheme", "unnamed scheme", "reload blocked by ColorSchemePre" }) do
   T["palette filters"]["no match preserves active highlights: " .. case] = function()
     if case == "unnamed scheme" then

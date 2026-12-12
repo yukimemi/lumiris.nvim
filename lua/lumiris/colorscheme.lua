@@ -326,8 +326,8 @@ local function rotate_matching(current, options)
     cands[i] = cands[#cands]
     cands[#cands] = nil
     set_trial_background(trial_bg)
-    -- A partial scheme must not pass based on a previous trial's Normal.
-    vim.api.nvim_set_hl(0, "Normal", {})
+    -- Drop only the inherited RGB background; partial schemes keep other attributes.
+    vim.cmd.highlight("Normal guibg=NONE")
     if load_scheme(name) and palette_matches(options.dark_only) then
       record_switch(name)
       return name
