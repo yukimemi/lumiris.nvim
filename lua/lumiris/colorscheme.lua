@@ -2,7 +2,7 @@ local M = {}
 
 -- Rate-limit successful switches and searches that exhaust the palette filter.
 local last_rotation_ms = nil
-local guarded_trial
+local trying_palette = false
 
 -- Discovered colorschemes from `colors_path`: name -> plugin root (the dir to
 -- prepend to the runtimepath as an apply fallback). Filled asynchronously by
@@ -229,9 +229,9 @@ function M.pick(current)
   end
 end
 
-local function load_scheme(name, load)
-  local ok, err = pcall(load, name)
-  if not ok then
+local function load_scheme(name, trial)
+  local ok, err = pcall(vim.cmd.colorscheme, name)
+  if not ok and not (trial and trial.rejected) then
     -- The plugin manager (rvpm / lazy.nvim) normally lazy-loads the owning
     -- plugin on `:colorscheme` via a ColorSchemePre hook, so the first attempt
     -- usually succeeds. Fallback for unmanaged setups: put the discovered
@@ -239,8 +239,11 @@ local function load_scheme(name, load)
     local root = (discovered or {})[name]
     if root and not vim.o.runtimepath:find(root, 1, true) then
       vim.opt.runtimepath:prepend(root)
-      ok, err = pcall(load, name)
+      ok, err = pcall(vim.cmd.colorscheme, name)
     end
+  end
+  if trial and trial.rejected then
+    return false
   end
   if not ok then
     require("lumiris.log").warn(("failed to apply '%s': %s"):format(name, tostring(err)))
@@ -263,7 +266,7 @@ function M.apply(name)
   if background == "dark" or background == "light" then
     vim.o.background = background
   end
-  if not load_scheme(name, vim.cmd.colorscheme) then
+  if not load_scheme(name) then
     return false
   end
   record_switch(name)
@@ -279,61 +282,27 @@ local function palette_matches(dark)
   return (299 * r + 587 * g + 114 * b < 128000) == dark
 end
 
-local function trial_load(name)
-  -- Unlike nvim_exec_autocmds, :doautocmd propagates callback errors to the loader.
-  vim.cmd.doautocmd({
-    args = { "<nomodeline>", "ColorSchemePre", name },
-    magic = { file = false, bar = false },
-  })
-  if not vim.tbl_contains(vim.fn.getcompletion(name, "color"), name) then
-    error("colorscheme not found: " .. name)
-  end
-  local stem = "colors/" .. vim.fn.fnameescape(name)
-  -- Like :colorscheme, search runtimepath and start/opt packages, preferring
-  -- .vim to .lua when both are in the same runtime directory.
-  vim.cmd.runtime({ args = { "ALL", stem .. ".vim", stem .. ".lua" }, magic = { file = false, bar = false } })
-end
-
--- Called only by the private colorscheme entry point, under Neovim's
--- load_colors recursion guard.
-function M._run_guarded_trial()
-  if guarded_trial then
-    guarded_trial()
-  end
-end
-
 local function try_palette(name, dark)
-  local ignored = vim.o.eventignore
-  local ok, result
-  guarded_trial = function()
-    vim.o.eventignore = ignored
-    ok, result = pcall(function()
-      if not load_scheme(name, trial_load) or not palette_matches(dark) then
-        return false
+  local stem = "*/colors/" .. vim.fn.escape(name, [[\*?[]{},]])
+  local trial = {}
+  local check = vim.api.nvim_create_autocmd("SourcePost", {
+    pattern = { stem .. ".vim", stem .. ".lua" },
+    callback = function()
+      trial.checked = true
+      if not palette_matches(dark) then
+        -- Abort the native :colorscheme before it dispatches ColorScheme.
+        trial.rejected = true
+        error("palette does not match the brightness filter", 0)
       end
+    end,
+  })
 
-      record_switch(name)
-      local notified, err = pcall(vim.api.nvim_exec_autocmds, "ColorScheme", { pattern = name, modeline = false })
-      if not notified then
-        require("lumiris.log").warn(("ColorScheme hook failed for '%s': %s"):format(name, tostring(err)))
-      end
-      return true
-    end)
-    -- Silence only the private entry point's native events, not the real
-    -- palette's load. Keep eventignore edits made by the palette or hooks.
-    ignored = vim.o.eventignore
-    vim.o.eventignore = "all"
-  end
-
-  local loaded, err = pcall(vim.cmd.colorscheme, { args = { "lumiris/trial" }, mods = { noautocmd = true } })
-  guarded_trial = nil
-  if vim.o.eventignore ~= ignored then
-    vim.o.eventignore = ignored
-  end
-  if not loaded or ok == false then
-    require("lumiris.log").warn(("palette trial failed for '%s': %s"):format(name, tostring(err or result)))
-  end
-  return ok and result
+  trying_palette = true
+  local loaded = load_scheme(name, trial)
+  trying_palette = false
+  vim.api.nvim_del_autocmd(check)
+  -- SourcePost can be suppressed, for example inside a non-nested autocmd.
+  return loaded and (trial.checked or palette_matches(dark))
 end
 
 local function set_trial_background(background)
@@ -581,6 +550,7 @@ local function rotate_matching(current, options)
     -- Drop only the inherited RGB background; partial schemes keep other attributes.
     vim.cmd.highlight("Normal guibg=NONE")
     if try_palette(name, options.dark_only) then
+      record_switch(name)
       return name
     end
 
@@ -612,7 +582,7 @@ end
 ---@param opts? { force?: boolean }
 ---@return string|nil applied
 function M.rotate(opts)
-  if guarded_trial then
+  if trying_palette then
     return nil
   end
   opts = opts or {}

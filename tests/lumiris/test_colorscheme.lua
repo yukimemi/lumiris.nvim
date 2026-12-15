@@ -270,6 +270,67 @@ T["palette filters"]["a failing ColorSchemePre rejects an otherwise matching sch
   eq(events, { "ColorSchemePre" })
 end
 
+T["palette filters"]["a failing ColorScheme hook falls back with native event metadata"] = function()
+  vim.cmd.colorscheme("default")
+  local buf = vim.api.nvim_get_current_buf()
+  local previous_name = vim.api.nvim_buf_get_name(buf)
+  vim.api.nvim_buf_set_name(buf, vim.fn.tempname() .. ".lua")
+  local filename = vim.fs.normalize(vim.api.nvim_buf_get_name(buf))
+  local events = {}
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = { "habamax", "lumiris_dark" },
+    callback = function(event)
+      events[#events + 1] = { event.match, vim.fs.normalize(event.file) }
+      if event.match == "habamax" then
+        error("habamax plugin hook failed")
+      end
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "habamax", "lumiris_dark" } })
+
+  local random = math.random
+  math.random = function()
+    return 0
+  end
+  local ok, result = pcall(require("lumiris").change)
+  math.random = random
+  vim.api.nvim_buf_set_name(buf, previous_name)
+
+  eq(ok and result, "lumiris_dark")
+  eq(vim.g.colors_name, "lumiris_dark")
+  eq(events, { { "habamax", filename }, { "lumiris_dark", filename } })
+end
+
+T["palette filters"]["a non-nested caller does not consume ColorScheme hooks"] = function()
+  vim.cmd.colorscheme("habamax")
+  require("lumiris.config").setup({ dark_only = true, include = { "lumiris_dark" } })
+  local events = {}
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "lumiris_dark",
+    once = true,
+    callback = function(event)
+      events[#events + 1] = event.match
+    end,
+  })
+  local result
+  vim.api.nvim_create_autocmd("User", {
+    group = palette_hooks,
+    pattern = "LumirisNonNested",
+    callback = function()
+      result = require("lumiris").change()
+    end,
+  })
+
+  vim.api.nvim_exec_autocmds("User", { pattern = "LumirisNonNested", modeline = false })
+
+  eq(result, "lumiris_dark")
+  eq(events, {})
+  vim.cmd.colorscheme("lumiris_dark")
+  eq(events, { "lumiris_dark" })
+end
+
 T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
   local config = require("lumiris.config")
   local lumiris = require("lumiris")
