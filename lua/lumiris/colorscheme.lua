@@ -449,8 +449,10 @@ local function rotate_matching(current, options)
   local highlights = snapshot_highlights()
   local terminal_colors = snapshot_terminal_colors()
   local window_highlights = {}
+  local ns_opts = { winid = 0 }
   for _, win in ipairs(vim.api.nvim_list_wins()) do
-    window_highlights[win] = vim.wo[win].winhighlight
+    ns_opts.winid = win
+    window_highlights[win] = { winhighlight = vim.wo[win].winhighlight, ns = vim.api.nvim_get_hl_ns(ns_opts) }
   end
   local trial_bg = options.background or original_bg
   set_trial_background(trial_bg)
@@ -472,9 +474,17 @@ local function rotate_matching(current, options)
     set_trial_background(retry and trial_bg or original_bg)
     restore_highlights(retry and trial_highlights or highlights)
     restore_terminal_colors(terminal_colors)
-    for win, winhighlight in pairs(window_highlights) do
-      if vim.api.nvim_win_is_valid(win) and vim.wo[win].winhighlight ~= winhighlight then
-        vim.wo[win].winhighlight = winhighlight
+    for win, saved in pairs(window_highlights) do
+      if vim.api.nvim_win_is_valid(win) then
+        local win_options = vim.wo[win]
+        if win_options.winhighlight ~= saved.winhighlight then
+          win_options.winhighlight = saved.winhighlight
+        end
+        -- Setting winhighlight can activate its own namespace.
+        ns_opts.winid = win
+        if vim.api.nvim_get_hl_ns(ns_opts) ~= saved.ns then
+          vim.api.nvim_win_set_hl_ns(win, saved.ns)
+        end
       end
     end
     if retry then
