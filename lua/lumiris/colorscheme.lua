@@ -448,6 +448,10 @@ local function rotate_matching(current, options)
   local original_bg = vim.o.background
   local highlights = snapshot_highlights()
   local terminal_colors = snapshot_terminal_colors()
+  local window_highlights = {}
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    window_highlights[win] = vim.wo[win].winhighlight
+  end
   local trial_bg = options.background or original_bg
   set_trial_background(trial_bg)
   local trial_highlights = trial_bg == original_bg and highlights or snapshot_highlights()
@@ -468,6 +472,11 @@ local function rotate_matching(current, options)
     set_trial_background(retry and trial_bg or original_bg)
     restore_highlights(retry and trial_highlights or highlights)
     restore_terminal_colors(terminal_colors)
+    for win, winhighlight in pairs(window_highlights) do
+      if vim.api.nvim_win_is_valid(win) and vim.wo[win].winhighlight ~= winhighlight then
+        vim.wo[win].winhighlight = winhighlight
+      end
+    end
     if retry then
       vim.g.colors_name = trial_name
     else

@@ -118,11 +118,14 @@ for _, event in ipairs({ "FocusLost", "CursorHold" }) do
     vim.cmd.colorscheme("habamax")
     local name = "LumirisAccent"
     local accent = { fg = 0x112233, bg = 0xaabbcc }
+    local win = vim.wo[vim.api.nvim_get_current_win()]
+    local prior = win.winhighlight
     vim.api.nvim_set_hl(0, name, accent)
     vim.api.nvim_create_autocmd("ColorScheme", {
       group = palette_hooks,
       callback = function()
         vim.api.nvim_set_hl(0, name, accent)
+        win.winhighlight = "Normal:LumirisAccent"
       end,
     })
     require("lumiris").setup({
@@ -135,9 +138,45 @@ for _, event in ipairs({ "FocusLost", "CursorHold" }) do
 
     vim.api.nvim_exec_autocmds(event, { modeline = false })
 
+    local winhighlight = win.winhighlight
+    win.winhighlight = prior
     eq(vim.g.colors_name, "lumiris_dark")
     eq(vim.api.nvim_get_hl(0, { name = name, create = false }), accent)
+    eq(winhighlight, "Normal:LumirisAccent")
   end
+end
+
+T["palette filters"]["FocusLost rejection restores window highlights"] = function()
+  vim.cmd.colorscheme("habamax")
+  local current = vim.api.nvim_get_current_win()
+  vim.cmd.vsplit()
+  local other = vim.api.nvim_get_current_win()
+  vim.api.nvim_set_current_win(current)
+  local prior = vim.wo[current].winhighlight
+  vim.wo[current].winhighlight = "Normal:Comment"
+  vim.wo[other].winhighlight = ""
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    pattern = "slate",
+    callback = function()
+      vim.wo[current].winhighlight = "Normal:ErrorMsg"
+      vim.wo[other].winhighlight = "Normal:ErrorMsg"
+    end,
+  })
+  require("lumiris").setup({
+    include = { "slate" },
+    interval = 0,
+    light_only = true,
+    state_path = vim.fn.tempname(),
+  })
+
+  vim.api.nvim_exec_autocmds("FocusLost", { modeline = false })
+
+  local winhighlights = { vim.wo[current].winhighlight, vim.wo[other].winhighlight }
+  vim.wo[current].winhighlight = prior
+  vim.api.nvim_win_close(other, false)
+  eq(vim.g.colors_name, "habamax")
+  eq(winhighlights, { "Normal:Comment", "" })
 end
 
 T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
@@ -408,11 +447,19 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   vim.g.terminal_color_1 = "#334455"
   vim.cmd("lockvar g:terminal_color_1")
   local attempted = {}
+  local win = vim.wo[vim.api.nvim_get_current_win()]
+  local prior_winhighlight = win.winhighlight
+  local winhighlight_at_accept
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = palette_hooks,
     pattern = { "lumiris_a_reject", "lumiris_z_accept" },
     callback = function(event)
       attempted[#attempted + 1] = event.match
+      if event.match == "lumiris_a_reject" then
+        win.winhighlight = "Normal:ErrorMsg"
+      else
+        winhighlight_at_accept = win.winhighlight
+      end
     end,
   })
   local random = math.random
@@ -421,6 +468,7 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   end
   local ok, result = pcall(lumiris.change)
   math.random = random
+  win.winhighlight = prior_winhighlight
   local color_after_accept = vim.g.terminal_color_0
   local missing_after_accept = vim.g.terminal_color_15
   local locked_after_accept = vim.g.terminal_color_1
@@ -438,6 +486,7 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   eq(missing_after_exhaustion, nil)
   eq(ok and result, "lumiris_z_accept")
   eq(attempted, { "lumiris_a_reject", "lumiris_z_accept" })
+  eq(winhighlight_at_accept, prior_winhighlight)
   eq(vim.api.nvim_get_hl(0, { name = "Comment" }).fg, 0x112233)
   eq(vim.api.nvim_get_hl(0, { name = "LumirisRetryLink" }).link, "Comment")
   eq(color_after_accept, "#223344")
