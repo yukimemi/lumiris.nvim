@@ -283,10 +283,12 @@ local function palette_matches(dark)
 end
 
 local function try_palette(name, dark)
-  local stem = "*/colors/" .. vim.fn.escape(name, [[\*?[]{},]])
+  local escaped = vim.fn.escape(name, [[\*?[]{},]])
+  local stem = "*/colors/" .. escaped
+  local patterns = { stem .. ".vim", stem .. ".lua" }
   local trial = {}
-  local check = vim.api.nvim_create_autocmd("SourcePost", {
-    pattern = { stem .. ".vim", stem .. ".lua" },
+  local check_opts = {
+    pattern = patterns,
     callback = function()
       trial.checked = true
       if not palette_matches(dark) then
@@ -295,11 +297,22 @@ local function try_palette(name, dark)
         error("palette does not match the brightness filter", 0)
       end
     end,
-  })
+  }
+  local check = vim.api.nvim_create_autocmd("SourcePost", check_opts)
+  local function move_check_to_end()
+    vim.api.nvim_del_autocmd(check)
+    check = vim.api.nvim_create_autocmd("SourcePost", check_opts)
+  end
+  -- Lazy loaders can add SourcePost hooks in ColorSchemePre. Move behind
+  -- them without depending on SourcePre, which the caller may have ignored.
+  local preload = vim.api.nvim_create_autocmd("ColorSchemePre", { pattern = escaped, callback = move_check_to_end })
+  local presource = vim.api.nvim_create_autocmd("SourcePre", { pattern = patterns, callback = move_check_to_end })
 
   trying_palette = true
   local loaded = load_scheme(name, trial)
   trying_palette = false
+  vim.api.nvim_del_autocmd(presource)
+  vim.api.nvim_del_autocmd(preload)
   vim.api.nvim_del_autocmd(check)
   -- SourcePost can be suppressed, for example inside a non-nested autocmd.
   return loaded and (trial.checked or palette_matches(dark))
