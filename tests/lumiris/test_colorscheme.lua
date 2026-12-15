@@ -104,6 +104,7 @@ T["palette filters"] = MiniTest.new_set({
       vim.o.background = "dark"
     end,
     post_case = function()
+      require("lumiris.autocmd").unregister()
       vim.api.nvim_del_augroup_by_id(palette_hooks)
       vim.cmd.colorscheme("default")
       vim.opt.runtimepath:remove(palette_dir)
@@ -111,6 +112,33 @@ T["palette filters"] = MiniTest.new_set({
     end,
   },
 })
+
+for _, event in ipairs({ "FocusLost", "CursorHold" }) do
+  T["palette filters"][event .. " rotation preserves plugin colors"] = function()
+    vim.cmd.colorscheme("habamax")
+    local name = "LumirisAccent"
+    local accent = { fg = 0x112233, bg = 0xaabbcc }
+    vim.api.nvim_set_hl(0, name, accent)
+    vim.api.nvim_create_autocmd("ColorScheme", {
+      group = palette_hooks,
+      callback = function()
+        vim.api.nvim_set_hl(0, name, accent)
+      end,
+    })
+    require("lumiris").setup({
+      include = { "lumiris_dark" },
+      interval = 0,
+      background = "dark",
+      dark_only = true,
+      state_path = vim.fn.tempname(),
+    })
+
+    vim.api.nvim_exec_autocmds(event, { modeline = false })
+
+    eq(vim.g.colors_name, "lumiris_dark")
+    eq(vim.api.nvim_get_hl(0, { name = name, create = false }), accent)
+  end
+end
 
 T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
   local config = require("lumiris.config")
