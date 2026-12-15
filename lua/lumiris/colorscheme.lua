@@ -280,7 +280,11 @@ local function palette_matches(dark)
 end
 
 local function trial_load(name)
-  vim.api.nvim_exec_autocmds("ColorSchemePre", { pattern = name, modeline = false })
+  -- Unlike nvim_exec_autocmds, :doautocmd propagates callback errors to the loader.
+  vim.cmd.doautocmd({
+    args = { "<nomodeline>", "ColorSchemePre", name },
+    magic = { file = false, bar = false },
+  })
   if not vim.tbl_contains(vim.fn.getcompletion(name, "color"), name) then
     error("colorscheme not found: " .. name)
   end

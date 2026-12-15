@@ -246,6 +246,30 @@ T["palette filters"]["native recursion guard keeps the accepted scheme during Co
   eq(events, { "habamax" })
 end
 
+T["palette filters"]["a failing ColorSchemePre rejects an otherwise matching scheme"] = function()
+  vim.cmd.colorscheme("lumiris_dark")
+  local normal = vim.api.nvim_get_hl(0, { name = "Normal" })
+  local events = {}
+  vim.api.nvim_create_autocmd({ "ColorSchemePre", "ColorScheme" }, {
+    group = palette_hooks,
+    pattern = "habamax",
+    callback = function(event)
+      events[#events + 1] = event.event
+      if event.event == "ColorSchemePre" then
+        vim.cmd.highlight("Normal guibg=#101010")
+        error("habamax dependency failed")
+      end
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "habamax" } })
+
+  eq(require("lumiris").change(), nil)
+  eq(vim.g.colors_name, "lumiris_dark")
+  eq(require("lumiris.state").last, nil)
+  eq(vim.api.nvim_get_hl(0, { name = "Normal" }), normal)
+  eq(events, { "ColorSchemePre" })
+end
+
 T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
   local config = require("lumiris.config")
   local lumiris = require("lumiris")
