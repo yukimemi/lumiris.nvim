@@ -305,22 +305,26 @@ T["palette filters"]["a failing ColorSchemePre rejects an otherwise matching sch
 end
 
 T["palette filters"]["a failing ColorScheme hook falls back with native event metadata"] = function()
-  vim.cmd.colorscheme("default")
   local buf = vim.api.nvim_get_current_buf()
   local previous_name = vim.api.nvim_buf_get_name(buf)
   vim.api.nvim_buf_set_name(buf, vim.fn.tempname() .. ".lua")
-  local filename = vim.fs.normalize(vim.api.nvim_buf_get_name(buf))
+  local filename
   local events = {}
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = palette_hooks,
-    pattern = { "habamax", "lumiris_dark" },
+    pattern = { "default", "habamax", "lumiris_dark" },
     callback = function(event)
-      events[#events + 1] = { event.match, vim.fs.normalize(event.file) }
+      if event.match == "default" then
+        filename = event.file
+        return
+      end
+      events[#events + 1] = { event.match, event.file }
       if event.match == "habamax" then
         error("habamax plugin hook failed")
       end
     end,
   })
+  vim.cmd.colorscheme("default")
   require("lumiris.config").setup({ dark_only = true, include = { "habamax", "lumiris_dark" } })
 
   local random = math.random
