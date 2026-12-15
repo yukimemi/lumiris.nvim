@@ -154,22 +154,51 @@ for _, event in ipairs({ "FocusLost", "CursorHold" }) do
   end
 end
 
-T["palette filters"]["FocusLost rejection does not run the rejected theme's hooks"] = function()
+T["palette filters"]["FocusLost rejection restores window overrides and retains eventignore edits"] = function()
   vim.cmd.colorscheme("habamax")
   local win = vim.api.nvim_get_current_win()
   local prior_ns = vim.api.nvim_get_hl_ns({ winid = win })
+  local prior_winhl = vim.wo[win].winhighlight
+  local prior_ignored = vim.o.eventignore
+  vim.cmd.vsplit()
+  local other = vim.api.nvim_get_current_win()
+  vim.api.nvim_set_current_win(win)
+
   local ns = vim.api.nvim_create_namespace("LumirisOriginalPalette")
+  local rejected_ns = vim.api.nvim_create_namespace("LumirisRejectedPalette")
   vim.api.nvim_set_hl(ns, "Normal", { bg = 0x112233 })
+  vim.wo[win].winhighlight = "Normal:Comment"
   vim.api.nvim_win_set_hl_ns(win, ns)
+  vim.wo[other].winhighlight = "Normal:Special"
+  local other_ns = vim.api.nvim_get_hl_ns({ winid = other })
+
+  local pre_ran = false
+  vim.api.nvim_create_autocmd("ColorSchemePre", {
+    group = palette_hooks,
+    pattern = "shine",
+    callback = function()
+      pre_ran = true
+      vim.o.eventignore = "CursorHold"
+      vim.wo[win].winhighlight = "Normal:String"
+      vim.api.nvim_win_set_hl_ns(win, rejected_ns)
+    end,
+  })
   vim.api.nvim_create_autocmd("ColorScheme", {
     group = palette_hooks,
-    pattern = "lumiris_light",
+    pattern = "shine",
     callback = function()
       vim.api.nvim_set_hl(ns, "Normal", { bg = 0xfffbeb })
     end,
   })
+  vim.fn.writefile({
+    ("call nvim_set_option_value('winhighlight', 'Normal:String,NormalNC:String', {'win': %d})"):format(other),
+    ("call nvim_win_set_hl_ns(%d, %d)"):format(other, rejected_ns),
+    "hi Normal guibg=#fffbeb",
+    "let g:colors_name = 'shine'",
+  }, palette_dir .. "/colors/shine.vim")
+
   require("lumiris").setup({
-    include = { "lumiris_light" },
+    include = { "shine" },
     interval = 0,
     dark_only = true,
     state_path = vim.fn.tempname(),
@@ -177,9 +206,44 @@ T["palette filters"]["FocusLost rejection does not run the rejected theme's hook
 
   vim.api.nvim_exec_autocmds("FocusLost", { modeline = false })
 
+  local winhl, active_ns = vim.wo[win].winhighlight, vim.api.nvim_get_hl_ns({ winid = win })
+  local other_winhl, other_active_ns = vim.wo[other].winhighlight, vim.api.nvim_get_hl_ns({ winid = other })
+  local other_links = other_ns > 0 and vim.api.nvim_get_hl(other_ns, {}) or {}
+  local ignored = vim.o.eventignore
+  vim.o.eventignore = prior_ignored
+  vim.wo[win].winhighlight = prior_winhl
   vim.api.nvim_win_set_hl_ns(win, prior_ns)
+  vim.api.nvim_win_close(other, true)
+
+  eq(pre_ran, true)
   eq(vim.g.colors_name, "habamax")
   eq(vim.api.nvim_get_hl(ns, { name = "Normal" }).bg, 0x112233)
+  eq({ winhl, active_ns }, { "Normal:Comment", ns })
+  eq({ other_winhl, other_active_ns }, { "Normal:Special", other_ns })
+  eq(other_links.Normal and other_links.Normal.link, "Special")
+  eq(not other_links.NormalNC or other_links.NormalNC.link == "NormalNC", true)
+  eq(ignored, "CursorHold")
+end
+
+T["palette filters"]["native recursion guard keeps the accepted scheme during ColorScheme"] = function()
+  vim.cmd.colorscheme("default")
+  local events = {}
+  vim.api.nvim_create_autocmd("ColorScheme", {
+    group = palette_hooks,
+    nested = true,
+    callback = function(event)
+      events[#events + 1] = event.match
+      if event.match == "habamax" then
+        vim.cmd.colorscheme("shine")
+      end
+    end,
+  })
+  require("lumiris.config").setup({ dark_only = true, include = { "habamax" } })
+
+  eq(require("lumiris").change(), "habamax")
+  eq(vim.g.colors_name, "habamax")
+  eq(require("lumiris.state").last, "habamax")
+  eq(events, { "habamax" })
 end
 
 T["palette filters"]["dark_only rejects a light palette even with background=dark"] = function()
@@ -429,11 +493,23 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   vim.g.terminal_color_1 = "#334455"
   vim.cmd("lockvar g:terminal_color_1")
   local events = {}
+  local win = vim.api.nvim_get_current_win()
+  local winhl, ns = vim.wo[win].winhighlight, vim.api.nvim_get_hl_ns({ winid = win })
+  local rejected_ns = vim.api.nvim_create_namespace("LumirisRetryPalette")
+  local retry_window
   vim.api.nvim_create_autocmd({ "ColorSchemePre", "ColorScheme" }, {
     group = palette_hooks,
     pattern = { "lumiris_a_reject", "lumiris_z_accept" },
     callback = function(event)
       events[#events + 1] = event.event .. ":" .. event.match
+      if event.event == "ColorSchemePre" then
+        if event.match == "lumiris_a_reject" then
+          vim.wo[win].winhighlight = "Normal:String"
+          vim.api.nvim_win_set_hl_ns(win, rejected_ns)
+        else
+          retry_window = { vim.wo[win].winhighlight, vim.api.nvim_get_hl_ns({ winid = win }) }
+        end
+      end
     end,
   })
   local random = math.random
@@ -458,6 +534,7 @@ T["palette filters"]["a rejected trial does not contaminate the next partial sch
   eq(color_after_exhaustion, "#223344")
   eq(missing_after_exhaustion, nil)
   eq(ok and result, "lumiris_z_accept")
+  eq(retry_window, { winhl, ns })
   eq(events, {
     "ColorSchemePre:lumiris_a_reject",
     "ColorSchemePre:lumiris_z_accept",
