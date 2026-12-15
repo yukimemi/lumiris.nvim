@@ -2,6 +2,7 @@ local M = {}
 
 -- Rate-limit successful switches and searches that exhaust the palette filter.
 local last_rotation_ms = nil
+local trying_palette = false
 
 -- Discovered colorschemes from `colors_path`: name -> plugin root (the dir to
 -- prepend to the runtimepath as an apply fallback). Filled asynchronously by
@@ -228,9 +229,9 @@ function M.pick(current)
   end
 end
 
-local function load_scheme(name)
+local function load_scheme(name, trial)
   local ok, err = pcall(vim.cmd.colorscheme, name)
-  if not ok then
+  if not ok and not (trial and trial.rejected) then
     -- The plugin manager (rvpm / lazy.nvim) normally lazy-loads the owning
     -- plugin on `:colorscheme` via a ColorSchemePre hook, so the first attempt
     -- usually succeeds. Fallback for unmanaged setups: put the discovered
@@ -240,6 +241,9 @@ local function load_scheme(name)
       vim.opt.runtimepath:prepend(root)
       ok, err = pcall(vim.cmd.colorscheme, name)
     end
+  end
+  if trial and trial.rejected then
+    return false
   end
   if not ok then
     require("lumiris.log").warn(("failed to apply '%s': %s"):format(name, tostring(err)))
@@ -276,6 +280,42 @@ local function palette_matches(dark)
   end
   local r, g, b = bit.rshift(bg, 16), bit.band(bit.rshift(bg, 8), 255), bit.band(bg, 255)
   return (299 * r + 587 * g + 114 * b < 128000) == dark
+end
+
+local function try_palette(name, dark)
+  local escaped = vim.fn.escape(name, [[\*?[]{},]])
+  local stem = "*/colors/" .. escaped
+  local patterns = { stem .. ".vim", stem .. ".lua" }
+  local trial = {}
+  local check_opts = {
+    pattern = patterns,
+    callback = function()
+      trial.checked = true
+      if not palette_matches(dark) then
+        -- Abort the native :colorscheme before it dispatches ColorScheme.
+        trial.rejected = true
+        error("palette does not match the brightness filter", 0)
+      end
+    end,
+  }
+  local check = vim.api.nvim_create_autocmd("SourcePost", check_opts)
+  local function move_check_to_end()
+    vim.api.nvim_del_autocmd(check)
+    check = vim.api.nvim_create_autocmd("SourcePost", check_opts)
+  end
+  -- Lazy loaders can add SourcePost hooks in ColorSchemePre. Move behind
+  -- them without depending on SourcePre, which the caller may have ignored.
+  local preload = vim.api.nvim_create_autocmd("ColorSchemePre", { pattern = escaped, callback = move_check_to_end })
+  local presource = vim.api.nvim_create_autocmd("SourcePre", { pattern = patterns, callback = move_check_to_end })
+
+  trying_palette = true
+  local loaded = load_scheme(name, trial)
+  trying_palette = false
+  vim.api.nvim_del_autocmd(presource)
+  vim.api.nvim_del_autocmd(preload)
+  vim.api.nvim_del_autocmd(check)
+  -- SourcePost can be suppressed, for example inside a non-nested autocmd.
+  return loaded and (trial.checked or palette_matches(dark))
 end
 
 local function set_trial_background(background)
@@ -433,6 +473,68 @@ local function restore_terminal_colors(saved)
   end
 end
 
+local function winhighlight_links(winhl, ns)
+  local links = {}
+  local defs = vim.api.nvim_get_hl(ns, {})
+  for from, to in winhl:gmatch("([^,:]+):([^,]+)") do
+    links[from] = to
+    if not defs[from] or defs[from].link ~= to then
+      return nil
+    end
+    defs[from] = nil
+  end
+  for from, attrs in pairs(defs) do
+    if attrs.link ~= from then
+      return nil
+    end
+  end
+  return next(links) and links or nil
+end
+
+local function snapshot_windows()
+  local windows = {}
+  local named = {}
+  for _, ns in pairs(vim.api.nvim_get_namespaces()) do
+    named[ns] = true
+  end
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    local winhl = vim.wo[win].winhighlight
+    local ns = vim.api.nvim_get_hl_ns({ winid = win })
+    local links = ns > 0 and winhl ~= "" and not named[ns] and winhighlight_links(winhl, ns) or nil
+    windows[win] = { winhl = winhl, ns = ns, links = links }
+  end
+  return windows
+end
+
+local function restore_windows(windows)
+  for win, saved in pairs(windows) do
+    if vim.api.nvim_win_is_valid(win) then
+      if vim.wo[win].winhighlight ~= saved.winhl then
+        vim.wo[win].winhighlight = saved.winhl
+      end
+      -- Setting winhighlight can change the active namespace.
+      if vim.api.nvim_get_hl_ns({ winid = win }) ~= saved.ns then
+        if saved.links then
+          -- An explicit namespace disables winhighlight. Recover any links
+          -- the trial rewrote in the previously generated namespace.
+          local defs = vim.api.nvim_get_hl(saved.ns, {})
+          for from, to in pairs(saved.links) do
+            if not defs[from] or defs[from].link ~= to then
+              vim.api.nvim_set_hl(saved.ns, from, { global_link = to })
+            end
+          end
+          for from in pairs(defs) do
+            if not saved.links[from] then
+              vim.api.nvim_set_hl(saved.ns, from, { global_link = from })
+            end
+          end
+        end
+        vim.api.nvim_win_set_hl_ns(win, saved.ns)
+      end
+    end
+  end
+end
+
 local function rotate_matching(current, options)
   local cands = M.candidates()
   for i, name in ipairs(cands) do
@@ -448,6 +550,7 @@ local function rotate_matching(current, options)
   local original_bg = vim.o.background
   local highlights = snapshot_highlights()
   local terminal_colors = snapshot_terminal_colors()
+  local windows = snapshot_windows()
   local trial_bg = options.background or original_bg
   set_trial_background(trial_bg)
   local trial_highlights = trial_bg == original_bg and highlights or snapshot_highlights()
@@ -459,7 +562,7 @@ local function rotate_matching(current, options)
     cands[#cands] = nil
     -- Drop only the inherited RGB background; partial schemes keep other attributes.
     vim.cmd.highlight("Normal guibg=NONE")
-    if load_scheme(name) and palette_matches(options.dark_only) then
+    if try_palette(name, options.dark_only) then
       record_switch(name)
       return name
     end
@@ -468,6 +571,7 @@ local function rotate_matching(current, options)
     set_trial_background(retry and trial_bg or original_bg)
     restore_highlights(retry and trial_highlights or highlights)
     restore_terminal_colors(terminal_colors)
+    restore_windows(windows)
     if retry then
       vim.g.colors_name = trial_name
     else
@@ -491,6 +595,9 @@ end
 ---@param opts? { force?: boolean }
 ---@return string|nil applied
 function M.rotate(opts)
+  if trying_palette then
+    return nil
+  end
   opts = opts or {}
   local state = require("lumiris.state")
   if not opts.force and not state.enabled then

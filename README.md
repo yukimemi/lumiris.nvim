@@ -95,10 +95,11 @@ to switch on *every* event instead.
 Set either `dark_only = true` or `light_only = true` to filter by the
 colorscheme's actual `Normal` background, not the value of `&background`.
 Schemes without an explicit RGB background (for example, transparent schemes)
-are skipped. Lumiris loads candidates to check their colors, so their
-`ColorScheme` hooks can run even when they are skipped. If none match, Lumiris
-restores the previous global highlights without reloading the previous
-colorscheme. Both filters also apply to `:LumirisChange`.
+are skipped. Lumiris checks each candidate at `SourcePost`, before Neovim runs
+`ColorScheme` hooks. If `SourcePost` is disabled, the check happens after
+loading. `ColorSchemePre` still allows lazy-loaded themes to load. If none
+match, Lumiris restores the previous global highlights without reloading the
+previous colorscheme. Both filters also apply to `:LumirisChange`.
 
 `setup()` picks a colorscheme immediately when none is active yet, so a fresh
 session never sits on `default` waiting for the first `interval` to elapse. If

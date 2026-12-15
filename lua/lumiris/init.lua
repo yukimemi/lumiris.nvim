@@ -26,7 +26,7 @@ function M.setup(opts)
   if vim.v.vim_did_enter == 1 then
     escape_default()
   else
-    vim.api.nvim_create_autocmd("VimEnter", { once = true, callback = escape_default })
+    vim.api.nvim_create_autocmd("VimEnter", { once = true, nested = true, callback = escape_default })
   end
 end
 

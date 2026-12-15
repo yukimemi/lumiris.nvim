@@ -38,6 +38,7 @@ function M.register()
   if options.events and #options.events > 0 then
     vim.api.nvim_create_autocmd(options.events, {
       group = group,
+      nested = true, -- Allow ColorSchemePre and ColorScheme during rotation.
       callback = function()
         require("lumiris.colorscheme").rotate()
       end,
